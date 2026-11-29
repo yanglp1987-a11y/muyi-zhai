@@ -987,17 +987,35 @@ export const prerender = true;
           const src = imageUrl.pathname + imageUrl.search;
 
           message(editorStatus, "图片已上传到服务器，正在插入正文……");
-          const inserted = editor?.chain().focus().setImage({ src, alt, widthPercent: 75 }).run();
-          if (!inserted) {
-            throw new Error("图片已上传，但插入编辑器失败，请重试。");
+          const activeEditor = editor;
+          if (!activeEditor || activeEditor.isDestroyed) {
+            throw new Error("编辑器当前不可用，请重新打开文章后再插入图片。");
           }
-          syncEditorContent();
 
-          const domImage = Array.from(richEditor.querySelectorAll<HTMLImageElement>("img"))
-            .find(img => img.getAttribute("src") === src);
-          if (!domImage) {
-            throw new Error("图片已上传，但编辑器中未生成图片节点，请重试。");
+          activeEditor.chain().focus().setImage({ src, alt, widthPercent: 75 }).run();
+
+          const hasImageNode = () => {
+            let found = false;
+            activeEditor.state.doc.descendants(node => {
+              if (node.type.name === "image" && node.attrs.src === src) found = true;
+            });
+            return found;
+          };
+
+          // 以 ProseMirror 文档状态为准，不依赖编辑器外层 DOM 的查询结果。
+          // 如果首次命令没有写入节点，再用 insertContent 做一次兼容性补入。
+          if (!hasImageNode()) {
+            activeEditor.chain().focus().insertContent({
+              type: "image",
+              attrs: { src, alt, widthPercent: 75 },
+            }).run();
           }
+
+          if (!hasImageNode()) {
+            throw new Error("图片已上传，但编辑器未能写入图片节点，请重新打开文章后再试。");
+          }
+
+          syncEditorContent();
 
           message(editorStatus, "图片已插入正文，正在确认是否能正常显示……");
           const loaded = await new Promise<boolean>(resolve => {
@@ -1009,7 +1027,7 @@ export const prerender = true;
               resolve(ok);
             };
             const timer = window.setTimeout(() => finish(false), 15000);
-            const probe = new Image();
+            const probe = new window.Image();
             probe.onload = () => finish(true);
             probe.onerror = () => finish(false);
             probe.src = src;
