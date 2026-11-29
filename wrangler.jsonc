@@ -1,9 +1,10 @@
-
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "muyi-zhai",
   "compatibility_date": "2026-11-23",
   "pages_build_output_dir": "./dist",
+
+  // 顶层绑定仅用于本地开发；线上环境分别使用 production / preview 配置。
   "kv_namespaces": [
     {
       "binding": "AUTH_CODES",
@@ -13,5 +14,40 @@
       "binding": "ARTICLE_DRAFTS",
       "id": "e278cc3f643c4a1a941bb0e8fede5dfb"
     }
-  ]
+  ],
+
+  "env": {
+    // 正式环境：使用原有 Production KV，并将文章写入 main。
+    "production": {
+      "kv_namespaces": [
+        {
+          "binding": "AUTH_CODES",
+          "id": "c5d39e1f018e45c08215ba818be49edf"
+        },
+        {
+          "binding": "ARTICLE_DRAFTS",
+          "id": "e278cc3f643c4a1a941bb0e8fede5dfb"
+        }
+      ],
+      "vars": {
+        "GITHUB_WRITE_BRANCH": "main"
+      }
+    },
+    // Preview 环境：使用独立 KV 与独立 GitHub 写入分支，避免影响线上数据。
+    "preview": {
+      "kv_namespaces": [
+        {
+          "binding": "AUTH_CODES",
+          "id": "40fa0e12905742af8980c1f66ed893cc"
+        },
+        {
+          "binding": "ARTICLE_DRAFTS",
+          "id": "0f5c908405f3405aa99e349c007a1acd"
+        }
+      ],
+      "vars": {
+        "GITHUB_WRITE_BRANCH": "preview-phase7"
+      }
+    }
+  }
 }
