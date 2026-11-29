@@ -301,7 +301,28 @@ export const prerender = true;
       const saveDraftButton = $("#save-draft");
       const publishButton = $("#publish-article");
 
+      // editingMode 只描述「当前编辑器装的是什么」，用于标题、发布后清草稿等界面判断。
       let editingMode: "new" | "article" | "draft" = "new";
+
+      // 当前正在编辑的已发布文章身份。只有打开「已发布文章」时才写入，
+      // 发布时用它决定 create / update，不再依赖可能被其它操作改写的 editingMode。
+      let editingArticleSlug: string | null = null;
+
+      // 编辑器动作锁：读文章、存草稿、发布三者互斥。
+      let loadingArticle = false;
+      let savingDraft = false;
+      let publishing = false;
+
+      // 文章读取的请求序号：只有最后一次发起的读取能写编辑器、能解除加载锁。
+      let articleLoadSeq = 0;
+
+      // 按钮的 disabled 只在这里推导，各操作只负责释放自己持有的锁，
+      // 不再直接改 disabled——否则任何一个 finally 都会踩掉别人设置的禁用状态。
+      function syncEditorButtons() {
+        const busy = loadingArticle || savingDraft || publishing;
+        saveDraftButton.disabled = busy;
+        publishButton.disabled = busy;
+      }
 
       // 打开旧文章时记下基准：原始正文、原始格式、打开瞬间的编辑器 HTML 及其哈希。
       // 保存时用它判断正文有没有被改过——没改就让服务器逐字节保留原 Markdown。
@@ -590,6 +611,16 @@ export const prerender = true;
         mode: "new" | "article" | "draft" = "new",
       ) {
         editingMode = mode;
+        // 只有「已发布文章」才有身份；新建、草稿一律清空，发布时走 create。
+        editingArticleSlug = mode === "article" ? data?.slug || null : null;
+
+        // 打开新建/草稿会立刻换掉编辑器内容：把仍在飞的文章读取作废，
+        // 免得它稍后返回时覆盖用户刚打开的空白页或草稿。
+        if (mode !== "article" && loadingArticle) {
+          articleLoadSeq += 1;
+          loadingArticle = false;
+          syncEditorButtons();
+        }
 
         titleInput.value = data?.title || "";
         slugInput.value = data?.slug || "";
@@ -617,10 +648,23 @@ export const prerender = true;
       }
 
       async function loadArticle(slug: string) {
+        // 存草稿、发布进行中不切换文章：这两步正在读编辑器内容，
+        // 此时换掉编辑器会让在飞请求拿到错的内容。直接拒绝，
+        // 不加锁、不递增序号，交给当前操作自己的 finally 收尾。
+        if (savingDraft || publishing) return;
+
         message(articlesStatus, "正在读取文章内容……");
+
+        // 每次打开都取一个新序号：连续点开两篇时，只有最后一次请求
+        // 有权写入编辑器，也只有它能解除加载锁；先返回的旧响应直接丢弃。
+        const seq = ++articleLoadSeq;
+        loadingArticle = true;
+        syncEditorButtons();
 
         try {
           const result = await api(`/api/articles?slug=${encodeURIComponent(slug)}`);
+          if (seq !== articleLoadSeq) return;
+
           const markdown = result.article?.markdown;
 
           if (typeof markdown !== "string") {
@@ -630,7 +674,15 @@ export const prerender = true;
           const data = parseMarkdown(markdown, slug);
           openEditor(data, "article");
         } catch (error) {
-          message(articlesStatus, (error as Error).message, true);
+          // 过期请求的失败也不该打扰用户，当前编辑器里已经是别的文章了。
+          if (seq === articleLoadSeq) {
+            message(articlesStatus, (error as Error).message, true);
+          }
+        } finally {
+          if (seq === articleLoadSeq) {
+            loadingArticle = false;
+            syncEditorButtons();
+          }
         }
       }
 
@@ -744,7 +796,9 @@ export const prerender = true;
 
         // 正文与打开时完全一致时，把原始 Markdown 和它的格式一起回传，
         // 由服务端做逐字节保留；正文有改动则走常规整段替换。
-        if (includeBodyState && editingMode === "article" && baselineHashPromise) {
+        // 判据是「当前编辑的是不是一篇已发布文章」，不是编辑器的界面模式：
+        // 保存过草稿之后，这篇已发布文章的基准依然有效。
+        if (includeBodyState && editingArticleSlug && baselineHashPromise) {
           const currentHtml = editor ? editor.getHTML() : "";
           const currentHash = await sha256Hex(currentHtml);
           const openedHash = await baselineHashPromise;
@@ -764,41 +818,55 @@ export const prerender = true;
       }
 
       async function saveDraft() {
-        const data = await readEditor();
-        if (!data) return;
+        // 入口锁早于第一个 await（readEditor 内部就有 await），
+        // 连点时第二次调用直接返回；读文章期间也不许存草稿，
+        // 否则会把编辑器里上一篇的旧内容存成新草稿。
+        if (savingDraft || publishing || loadingArticle) return;
 
-        saveDraftButton.disabled = true;
-        publishButton.disabled = true;
-        message(editorStatus, "正在保存草稿……");
+        savingDraft = true;
+        syncEditorButtons();
 
         try {
+          const data = await readEditor();
+          if (!data) return;
+
+          message(editorStatus, "正在保存草稿……");
+
           const result = await api("/api/drafts", {
             method: "POST",
             body: JSON.stringify(data),
           });
 
-          editingMode = "draft";
+          // 保存草稿只影响草稿箱，不改「当前编辑的已发布文章」身份，
+          // 也不动正文基准——否则之后发布同一篇会被误判成新建。
+          if (!editingArticleSlug) editingMode = "draft";
           message(editorStatus, result.message || "草稿保存成功。");
 
           await loadDrafts();
         } catch (error) {
           message(editorStatus, (error as Error).message, true);
         } finally {
-          saveDraftButton.disabled = false;
-          publishButton.disabled = false;
+          savingDraft = false;
+          syncEditorButtons();
         }
       }
 
       async function publishArticle() {
-        const data = await readEditor(true);
-        if (!data) return;
+        // 入口锁必须早于第一个 await：读编辑器要算两次哈希，
+        // 中间有一段按钮还来不及禁用的窗口，连点会发出两个相同请求。
+        // 读旧文章、存草稿期间也不允许发布。
+        if (publishing || savingDraft || loadingArticle) return;
 
-        saveDraftButton.disabled = true;
-        publishButton.disabled = true;
+        publishing = true;
+        syncEditorButtons();
         message(editorStatus, "正在发布文章……");
 
         try {
-          const action = editingMode === "article" ? "update" : "create";
+          const data = await readEditor(true);
+          if (!data) return;
+
+          // create / update 只看「是否正在编辑一篇已发布文章」。
+          const action = editingArticleSlug ? "update" : "create";
 
           const result = await api("/api/articles", {
             method: "POST",
@@ -824,6 +892,8 @@ export const prerender = true;
             message(editorStatus, result.message || "文章发布成功。");
           }
 
+          // 发布成功后这一篇就是已发布文章，后续发布走 update。
+          editingArticleSlug = data.slug;
           editingMode = "article";
 
           // 发布成功后重建基准，保证同一会话可以再次发布而不会拿旧状态比对。
@@ -840,8 +910,8 @@ export const prerender = true;
             true,
           );
         } finally {
-          saveDraftButton.disabled = false;
-          publishButton.disabled = false;
+          publishing = false;
+          syncEditorButtons();
         }
       }
 

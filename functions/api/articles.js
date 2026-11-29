@@ -731,7 +731,7 @@ export async function onRequestPost({ request, env }) {
       );
     }
 
-    // 旧版请求没有 bodyUnchanged：按 false 处理，走 B3 路径。
+    // 新建文章没有原文，缺字段等价于「正文是新写的」，按 false 处理即可。
     // 字段存在但不是布尔值属于客户端状态异常，不能和「字段缺失」混为一谈。
     const hasBodyState = Object.prototype.hasOwnProperty.call(
       article,
@@ -741,6 +741,20 @@ export async function onRequestPost({ request, env }) {
 
     if (hasBodyState && typeof bodyUnchanged !== "boolean") {
       return bodyStateMismatch();
+    }
+
+    // 修改已有文章必须显式声明正文状态。缺字段不再默认 false 静默走 B3：
+    // 客户端状态一旦丢失（例如编辑上下文被重置），那会把整篇原文的
+    // Markdown 正文替换成编辑器 HTML，且没有任何提示。
+    if (article.action === "update" && !hasBodyState) {
+      return json(
+        {
+          success: false,
+          code: "E_BODY_STATE_REQUIRED",
+          message: "修改已有文章必须声明正文是否变化（bodyUnchanged）"
+        },
+        400
+      );
     }
 
     // 「正文没改」只有在存在原文时才成立：新建文章没有原文可保留。
