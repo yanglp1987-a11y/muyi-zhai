@@ -732,7 +732,7 @@ export const prerender = true;
 
       function markdownToHtml(markdown: string): string {
         const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-        const inline = (v: string) => esc(v).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\*(.+?)\*/g, "<em>$1</em>").replace(/~~(.+?)~~/g, "<s>$1</s>").replace(/!\[([^\]]*)\]\((\/images\/articles\/[a-f0-9-]{36}\.(?:jpe?g|png|gif|webp))\)/gi, '<img alt="$1" src="$2">');
+        const inline = (v: string) => esc(v).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\*(.+?)\*/g, "<em>$1</em>").replace(/~~(.+?)~~/g, "<s>$1</s>").replace(/!\[([^\]]*)\]\((\/images\/(?:articles|proxy)\/[a-f0-9-]{36}\.(?:jpe?g|png|gif|webp)(?:\?v=\d{1,16})?)\)/gi, '<img alt="$1" src="$2">');
         const out: string[] = []; let p: string[] = []; let list: "ul" | "ol" | null = null;
         const fp = () => { if (p.length) { out.push("<p>" + inline(p.join("<br>")) + "</p>"); p = []; } };
         const fl = () => { if (list) { out.push("</" + list + ">"); list = null; } };
