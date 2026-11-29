@@ -164,6 +164,9 @@ export const prerender = true;
         pubDate: string;
         content: string;
         contentFormat?: "markdown" | "html";
+        bodyUnchanged?: boolean;
+        openedBodyHash?: string;
+        currentBodyHash?: string;
       };
 
       const $ = <T extends HTMLElement>(selector: string) =>
@@ -299,6 +302,34 @@ export const prerender = true;
       const publishButton = $("#publish-article");
 
       let editingMode: "new" | "article" | "draft" = "new";
+
+      // 打开旧文章时记下基准：原始正文、原始格式、打开瞬间的编辑器 HTML 及其哈希。
+      // 保存时用它判断正文有没有被改过——没改就让服务器逐字节保留原 Markdown。
+      let baselineBody = "";
+      let baselineFormat: "markdown" | "html" = "markdown";
+      let baselineHtml = "";
+      let baselineHashPromise: Promise<string> | null = null;
+
+      async function sha256Hex(text: string): Promise<string> {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+        return Array.from(new Uint8Array(digest))
+          .map(byte => byte.toString(16).padStart(2, "0"))
+          .join("");
+      }
+
+      function resetBaseline(content: string, format: "markdown" | "html") {
+        baselineBody = content;
+        baselineFormat = format;
+        baselineHtml = editor ? editor.getHTML() : "";
+        baselineHashPromise = sha256Hex(baselineHtml);
+      }
+
+      function clearBaseline() {
+        baselineBody = "";
+        baselineFormat = "markdown";
+        baselineHtml = "";
+        baselineHashPromise = null;
+      }
 
       function message(element: HTMLElement, text: string, error = false) {
         element.textContent = text;
@@ -570,6 +601,13 @@ export const prerender = true;
         if (editor) editor.commands.setContent(editorContent);
         syncEditorContent();
 
+        // 只有「编辑已发布文章」需要基准；新建和草稿走原有路径，不带这些字段。
+        if (mode === "article") {
+          resetBaseline(data?.content || "", data?.contentFormat === "html" ? "html" : "markdown");
+        } else {
+          clearBaseline();
+        }
+
         $("#editor-heading").textContent =
           mode === "article" ? "编辑已发布文章" :
           mode === "draft" ? "编辑草稿" : "新建文章";
@@ -606,14 +644,15 @@ export const prerender = true;
       }
 
       function parseMarkdown(markdown: string, slug: string): ArticleData {
-        const match = markdown.match(/^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n?([\s\S]*)$/);
+        // 允许 BOM 和开分隔线之前的空行；正文从闭合分隔线之后开始，原样保留。
+        const match = markdown.match(/^\s*---\s*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n([\s\S]*))?$/);
 
         if (!match) {
           throw new Error("文章格式无法识别，请检查 Markdown 文件的 Frontmatter。");
         }
 
         const frontmatter = match[1];
-        const content = match[2];
+        const content = match[2] || "";
 
         function readField(key: string) {
           const line = frontmatter.match(new RegExp(`^${key}:\\s*(.*)$`, "m"));
@@ -656,7 +695,7 @@ export const prerender = true;
         fp(); fl(); return out.join("");
       }
 
-      function readEditor(): ArticleData | null {
+      async function readEditor(includeBodyState = false): Promise<ArticleData | null> {
         const data: ArticleData = {
           slug: slugInput.value.trim(),
           title: titleInput.value.trim(),
@@ -703,11 +742,29 @@ export const prerender = true;
           return null;
         }
 
+        // 正文与打开时完全一致时，把原始 Markdown 和它的格式一起回传，
+        // 由服务端做逐字节保留；正文有改动则走常规整段替换。
+        if (includeBodyState && editingMode === "article" && baselineHashPromise) {
+          const currentHtml = editor ? editor.getHTML() : "";
+          const currentHash = await sha256Hex(currentHtml);
+          const openedHash = await baselineHashPromise;
+
+          if (currentHtml === baselineHtml) {
+            data.content = baselineBody;
+            data.contentFormat = baselineFormat;
+            data.bodyUnchanged = true;
+            data.openedBodyHash = openedHash;
+            data.currentBodyHash = currentHash;
+          } else {
+            data.bodyUnchanged = false;
+          }
+        }
+
         return data;
       }
 
       async function saveDraft() {
-        const data = readEditor();
+        const data = await readEditor();
         if (!data) return;
 
         saveDraftButton.disabled = true;
@@ -733,7 +790,7 @@ export const prerender = true;
       }
 
       async function publishArticle() {
-        const data = readEditor();
+        const data = await readEditor(true);
         if (!data) return;
 
         saveDraftButton.disabled = true;
@@ -768,6 +825,9 @@ export const prerender = true;
           }
 
           editingMode = "article";
+
+          // 发布成功后重建基准，保证同一会话可以再次发布而不会拿旧状态比对。
+          resetBaseline(data.content, data.contentFormat === "html" ? "html" : "markdown");
 
           await Promise.all([
             loadArticles(),
